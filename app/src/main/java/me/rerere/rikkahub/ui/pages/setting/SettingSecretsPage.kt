@@ -2,8 +2,6 @@ package me.rerere.rikkahub.ui.pages.setting
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +45,7 @@ import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.rikkahub.data.secret.SecretMetadata
 import me.rerere.rikkahub.data.secret.SecretVault
+import me.rerere.rikkahub.data.secret.normalizeEnvVarName
 import me.rerere.rikkahub.data.secret.normalizeSecretAlias
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -57,8 +55,6 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import me.rerere.rikkahub.utils.writeClipboardText
 import org.koin.compose.koinInject
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun SettingSecretsPage() {
@@ -105,13 +101,13 @@ fun SettingSecretsPage() {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "Private on-device key storage",
+                            text = "Encrypted on-device API keys",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                         Text(
-                            text = "Keys are encrypted with Android Keystore and never sent to AI models or cloud backups. " +
-                                "Use {{secret:ALIAS}} in MCP headers, MCP tool calls, or Workspace commands—the app injects the real key only when executing and hides it from all outputs.",
+                            text = "Keys are encrypted with Android Keystore and never shared with AI models or cloud backups. " +
+                                "Terminal commands automatically receive saved keys as environment variables (\$ALIAS), MCP headers/tools accept {{secret:ALIAS}}, and newly generated keys can be saved straight to the Vault without ever being shown to the AI.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                         )
@@ -132,7 +128,7 @@ fun SettingSecretsPage() {
                                     style = MaterialTheme.typography.titleSmall,
                                 )
                                 Text(
-                                    text = "Tap + to add one now, or let an assistant request a key securely in chat.",
+                                    text = "Tap + to add a key, or let an assistant request or capture one securely.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -144,33 +140,15 @@ fun SettingSecretsPage() {
                 item("savedKeys") {
                     val containerColor = MaterialTheme.colorScheme.tertiaryContainer
                     val contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                    val dateFormat = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
                     CardGroup(title = { Text("Saved keys (${entries.size})") }) {
                         entries.forEach { entry ->
-                            val expired = entry.isExpired()
-                            val statusText = buildString {
-                                append(entry.placeholder)
-                                entry.expiresAtMillis?.let { exp ->
-                                    append(" · ")
-                                    append(if (expired) "Expired " else "Expires ")
-                                    append(dateFormat.format(Date(exp)))
-                                } ?: append(" · No expiry")
-                            }
                             item(
                                 onClick = { editingTarget = entry },
                                 leadingContent = {
                                     CardGroupIcon(
                                         icon = HugeIcons.Key01,
-                                        containerColor = if (expired) {
-                                            MaterialTheme.colorScheme.errorContainer
-                                        } else {
-                                            containerColor
-                                        },
-                                        contentColor = if (expired) {
-                                            MaterialTheme.colorScheme.onErrorContainer
-                                        } else {
-                                            contentColor
-                                        },
+                                        containerColor = containerColor,
+                                        contentColor = contentColor,
                                     )
                                 },
                                 headlineContent = {
@@ -178,12 +156,9 @@ fun SettingSecretsPage() {
                                 },
                                 supportingContent = {
                                     Text(
-                                        text = statusText,
-                                        color = if (expired) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        text = "\$${entry.envVarName} · ${entry.placeholder}",
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 },
                                 trailingContent = {
@@ -201,7 +176,7 @@ fun SettingSecretsPage() {
                                         IconButton(onClick = { editingTarget = entry }) {
                                             Icon(
                                                 imageVector = HugeIcons.Refresh01,
-                                                contentDescription = "Rotate key",
+                                                contentDescription = "Update key",
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
@@ -226,12 +201,11 @@ fun SettingSecretsPage() {
         SecretEditorDialog(
             existing = null,
             onDismiss = { showCreateDialog = false },
-            onSave = { alias, label, value, expiryDays ->
+            onSave = { alias, label, value ->
                 secretVault.saveSecret(
                     alias = alias,
                     secretValue = value,
                     label = label,
-                    expiresInDays = expiryDays,
                 )
                 showCreateDialog = false
                 toaster.show("Saved ${normalizeSecretAlias(alias)} to Vault")
@@ -243,12 +217,11 @@ fun SettingSecretsPage() {
         SecretEditorDialog(
             existing = target,
             onDismiss = { editingTarget = null },
-            onSave = { alias, label, value, expiryDays ->
+            onSave = { alias, label, value ->
                 secretVault.saveSecret(
                     alias = alias,
                     secretValue = value,
                     label = label,
-                    expiresInDays = expiryDays,
                 )
                 editingTarget = null
                 toaster.show("Updated ${target.alias}")
@@ -261,7 +234,7 @@ fun SettingSecretsPage() {
             onDismissRequest = { deletingTarget = null },
             title = { Text("Delete ${target.alias}?") },
             text = {
-                Text("This permanently removes the encrypted key from your device. Tools referencing ${target.placeholder} will stop receiving it.")
+                Text("This permanently removes the encrypted key from your device. Tools and scripts using \$${target.envVarName} or ${target.placeholder} will stop receiving it.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -281,27 +254,25 @@ fun SettingSecretsPage() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SecretEditorDialog(
     existing: SecretMetadata?,
     onDismiss: () -> Unit,
-    onSave: (alias: String, label: String, value: String, expiryDays: Int?) -> Unit,
+    onSave: (alias: String, label: String, value: String) -> Unit,
 ) {
     var alias by remember(existing) { mutableStateOf(existing?.alias ?: "") }
     var label by remember(existing) { mutableStateOf(existing?.label ?: "") }
     var secretValue by remember(existing) { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
-    var expiryDays by remember(existing) { mutableStateOf<Int?>(7) }
 
-    val normalizedPreview = remember(alias) {
-        if (alias.isBlank()) "" else "{{secret:${normalizeSecretAlias(alias)}}}"
+    val preview = remember(alias) {
+        if (alias.isBlank()) "" else "\$${normalizeEnvVarName(alias)} · {{secret:${normalizeSecretAlias(alias)}}}"
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(if (existing == null) "Add API Key" else "Rotate ${existing.alias}")
+            Text(if (existing == null) "Add API Key" else "Update ${existing.alias}")
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -309,12 +280,12 @@ private fun SecretEditorDialog(
                     value = alias,
                     onValueChange = { if (existing == null) alias = it },
                     enabled = existing == null,
-                    label = { Text("Key nickname (alias)") },
-                    placeholder = { Text("e.g. WEEKLY_AUTH_KEY") },
-                    supportingText = if (normalizedPreview.isNotEmpty()) {
+                    label = { Text("Key name (alias)") },
+                    placeholder = { Text("e.g. GITHUB_TOKEN") },
+                    supportingText = if (preview.isNotEmpty()) {
                         {
                             Text(
-                                text = "Placeholder: $normalizedPreview",
+                                text = preview,
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
@@ -329,7 +300,7 @@ private fun SecretEditorDialog(
                     value = label,
                     onValueChange = { label = it },
                     label = { Text("Display label (optional)") },
-                    placeholder = { Text("e.g. Weekly Auth Token") },
+                    placeholder = { Text("e.g. GitHub Personal Token") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -337,7 +308,7 @@ private fun SecretEditorDialog(
                 OutlinedTextField(
                     value = secretValue,
                     onValueChange = { secretValue = it },
-                    label = { Text(if (existing == null) "Secret API key" else "New secret API key") },
+                    label = { Text(if (existing == null) "API key value" else "New API key value") },
                     placeholder = { Text("Paste key here") },
                     singleLine = true,
                     visualTransformation = if (showSecret) {
@@ -356,38 +327,13 @@ private fun SecretEditorDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Expiry reminder",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        listOf(
-                            null to "Never",
-                            7 to "7 days",
-                            30 to "30 days",
-                            90 to "90 days",
-                        ).forEach { (days, title) ->
-                            FilterChip(
-                                selected = expiryDays == days,
-                                onClick = { expiryDays = days },
-                                label = { Text(title, style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
             TextButton(
                 enabled = alias.isNotBlank() && secretValue.isNotBlank(),
                 onClick = {
-                    onSave(alias, label, secretValue, expiryDays)
+                    onSave(alias, label, secretValue)
                 },
             ) {
                 Text(if (existing == null) "Save" else "Update")

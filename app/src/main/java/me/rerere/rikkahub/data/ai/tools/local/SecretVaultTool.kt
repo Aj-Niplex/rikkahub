@@ -14,12 +14,12 @@ const val LIST_SECRETS_TOOL_NAME = "list_secrets"
 internal fun buildRequestSecretTool(): Tool = Tool(
     name = REQUEST_SECRET_TOOL_NAME,
     description = """
-        Ask the user to securely enter or refresh an API key or auth token in the app's local encrypted Secret Vault.
-        NEVER ask the user to paste API keys, tokens, or passwords in chat messages.
-        Instead, call this tool with a short uppercase alias (for example GITHUB_TOKEN or SERVICE_AUTH_KEY).
-        The app opens a private masked input card for the user and stores the real secret locally without ever sharing it with you.
-        You will receive only confirmation metadata and a placeholder string like {{secret:ALIAS}}.
-        Pass that placeholder string into MCP tool arguments or workspace_shell commands; the app injects the real key at execution time and redacts it from all outputs.
+        Ask the user to securely enter or update an API key or auth token in the device's encrypted API Key Vault.
+        NEVER ask the user to paste API keys, tokens, or secrets directly in chat.
+        Call this tool with a short uppercase alias (for example GITHUB_TOKEN or OPENAI_API_KEY).
+        The app displays a private masked input card and stores the real secret encrypted on-device without ever sharing it with you.
+        You receive only confirmation metadata, its environment variable name (${'$'}ALIAS), and placeholder ({{secret:ALIAS}}).
+        Saved keys are automatically available as environment variables in workspace_shell and as {{secret:ALIAS}} in MCP headers/arguments.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -28,7 +28,7 @@ internal fun buildRequestSecretTool(): Tool = Tool(
                     put("type", "string")
                     put(
                         "description",
-                        "Short uppercase identifier for this key, e.g. GITHUB_TOKEN or WEEKLY_AUTH_KEY"
+                        "Short uppercase identifier for this key, e.g. GITHUB_TOKEN or SERVICE_API_KEY"
                     )
                 })
                 put("label", buildJsonObject {
@@ -37,17 +37,7 @@ internal fun buildRequestSecretTool(): Tool = Tool(
                 })
                 put("reason", buildJsonObject {
                     put("type", "string")
-                    put(
-                        "description",
-                        "Brief explanation of why this key is needed or why it needs to be refreshed"
-                    )
-                })
-                put("suggested_expiry_days", buildJsonObject {
-                    put("type", "integer")
-                    put(
-                        "description",
-                        "Optional suggested expiry in days (e.g. 7 for weekly rotating keys). Omit or 0 for no expiry."
-                    )
+                    put("description", "Brief explanation of why this API key is needed or being updated")
                 })
             },
             required = listOf("alias"),
@@ -62,8 +52,9 @@ internal fun buildRequestSecretTool(): Tool = Tool(
 internal fun buildListSecretsTool(secretVault: SecretVault): Tool = Tool(
     name = LIST_SECRETS_TOOL_NAME,
     description = """
-        List the nicknames (aliases), placeholders, and expiry status of API keys saved in the user's local Secret Vault.
-        This never returns any actual secret values. Use this before calling request_secret to check whether a key is already saved or expired.
+        Check which API keys are currently saved and available in the device's encrypted API Key Vault.
+        Returns only key names, environment variable names (${'$'}ALIAS), placeholders ({{secret:ALIAS}}), and timestamps—never actual secret values.
+        Call this first to check if a key is already available before requesting one from the user.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -73,7 +64,6 @@ internal fun buildListSecretsTool(secretVault: SecretVault): Tool = Tool(
     },
     needsApproval = { false },
     execute = {
-        val now = System.currentTimeMillis()
         val payload = buildJsonObject {
             put("secrets", buildJsonArray {
                 secretVault.listMetadata().forEach { item ->
@@ -81,10 +71,10 @@ internal fun buildListSecretsTool(secretVault: SecretVault): Tool = Tool(
                         buildJsonObject {
                             put("alias", item.alias)
                             put("label", item.label)
+                            put("available", true)
+                            put("envVar", "\$${item.envVarName}")
                             put("placeholder", item.placeholder)
                             put("updatedAtMillis", item.updatedAtMillis)
-                            item.expiresAtMillis?.let { put("expiresAtMillis", it) }
-                            put("isExpired", item.isExpired(now))
                         }
                     )
                 }

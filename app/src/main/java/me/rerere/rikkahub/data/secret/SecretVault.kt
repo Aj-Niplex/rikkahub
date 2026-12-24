@@ -13,11 +13,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
 import java.security.KeyStore
-import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -31,9 +33,11 @@ private const val GCM_TAG_LENGTH_BITS = 128
 private const val MIN_REDACT_LENGTH = 4
 
 private val PLACEHOLDER_REGEX = Regex("""\{\{\s*secret:([A-Za-z0-9_\-]+)\s*\}\}""")
+private val ENV_VAR_REGEX = Regex("""^[A-Z_][A-Z0-9_]*$""")
+private val SECRET_SET_LINE_REGEX = Regex("""^RIKKAHUB_SECRET_SET:([A-Za-z0-9_\-]+)=(.+)$""")
 
 /**
- * Safe metadata about a saved secret. Never holds the raw secret value.
+ * Safe metadata about a saved API key. Never holds the raw secret value.
  */
 @Serializable
 data class SecretMetadata(
@@ -41,14 +45,18 @@ data class SecretMetadata(
     val label: String = "",
     val note: String = "",
     val updatedAtMillis: Long = System.currentTimeMillis(),
-    val expiresAtMillis: Long? = null,
 ) {
     val placeholder: String
         get() = formatSecretPlaceholder(alias)
 
-    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
-        expiresAtMillis != null && nowMillis >= expiresAtMillis
+    val envVarName: String
+        get() = normalizeEnvVarName(alias)
 }
+
+data class SecretCaptureResult(
+    val sanitizedStdout: String,
+    val savedAliases: List<String>,
+)
 
 @Serializable
 private data class EncryptedSecretRecord(
@@ -66,21 +74,34 @@ private data class VaultFilePayload(
 fun normalizeSecretAlias(raw: String): String {
     val cleaned = raw.trim()
         .uppercase()
-        .replace(Regex("""[^A-Z0-9_\-]"""), "_")
+        .replace(Regex("""[^A-Z0-9_]"""), "_")
         .replace(Regex("""_+"""), "_")
         .trim('_')
         .take(64)
     return cleaned.ifEmpty { "API_KEY" }
 }
 
+fun normalizeEnvVarName(alias: String): String {
+    val normalized = normalizeSecretAlias(alias)
+    return if (normalized.firstOrNull()?.isDigit() == true) "KEY_$normalized" else normalized
+}
+
 fun formatSecretPlaceholder(alias: String): String = "{{secret:${normalizeSecretAlias(alias)}}}"
+
+private fun shellSingleQuote(value: String): String =
+    "'" + value.replace("'", "'\"'\"'") + "'"
 
 /**
  * On-device encrypted API key vault backed by Android Keystore (AES-256-GCM).
  *
  * Secrets live in a private app directory outside `SettingsStore` and `AppDatabase`,
- * so they are never included in S3/WebDAV backups, QR exports, or chat history.
- * The AI only ever receives metadata and `{{secret:ALIAS}}` placeholders.
+ * so they are never included in cloud backups, QR exports, or chat history.
+ *
+ * - The AI only ever sees key nicknames/availability—never raw values.
+ * - Saved keys are automatically injected as environment variables (`$ALIAS`) and
+ *   `{{secret:ALIAS}}` placeholders into terminal commands and MCP requests.
+ * - Newly generated keys from terminal commands can be captured and saved straight into
+ *   the Vault in memory while being scrubbed from all output returned to the AI.
  */
 class SecretVault(
     private val context: Context,
@@ -115,17 +136,12 @@ class SecretVault(
         secretValue: String,
         label: String = "",
         note: String = "",
-        expiresInDays: Int? = null,
     ): SecretMetadata {
         val normalized = normalizeSecretAlias(alias)
         val trimmedValue = secretValue.trim()
         require(trimmedValue.isNotEmpty()) { "Secret value must not be empty" }
 
         val now = System.currentTimeMillis()
-        val expiresAt = expiresInDays
-            ?.takeIf { it > 0 }
-            ?.let { now + TimeUnit.DAYS.toMillis(it.toLong()) }
-
         synchronized(lock) {
             val existing = records[normalized]?.metadata
             val metadata = SecretMetadata(
@@ -133,7 +149,6 @@ class SecretVault(
                 label = label.trim().ifEmpty { existing?.label ?: normalized },
                 note = note.trim().ifEmpty { existing?.note.orEmpty() },
                 updatedAtMillis = now,
-                expiresAtMillis = expiresAt,
             )
             val (ivBase64, cipherBase64) = encrypt(trimmedValue)
             records[normalized] = EncryptedSecretRecord(
@@ -173,7 +188,6 @@ class SecretVault(
 
     /**
      * Replaces every `{{secret:ALIAS}}` placeholder with its decrypted value.
-     * Unknown aliases are left untouched so callers can notice missing keys.
      */
     fun resolvePlaceholders(text: String): String {
         if (!text.contains("{{")) return text
@@ -181,6 +195,120 @@ class SecretVault(
             val alias = normalizeSecretAlias(match.groupValues[1])
             getDecryptedValue(alias) ?: match.value
         }
+    }
+
+    /**
+     * Prepares a shell command by:
+     * 1. Resolving any explicit `{{secret:ALIAS}}` placeholders.
+     * 2. Exporting all saved Vault keys as in-memory environment variables (`$ALIAS`)
+     *    for the duration of this command only (nothing is written to disk).
+     */
+    fun prepareShellCommand(rawCommand: String): String {
+        val resolved = resolvePlaceholders(rawCommand)
+        val snapshot = synchronized(lock) { records.values.toList() }
+        if (snapshot.isEmpty()) return resolved
+
+        val exports = buildString {
+            snapshot.forEach { record ->
+                val envName = record.metadata.envVarName
+                if (!ENV_VAR_REGEX.matches(envName)) return@forEach
+                val value = runCatching {
+                    decrypt(record.ivBase64, record.cipherTextBase64)
+                }.getOrNull() ?: return@forEach
+                append("export ")
+                append(envName)
+                append('=')
+                append(shellSingleQuote(value))
+                append("; ")
+            }
+        }
+        return if (exports.isEmpty()) resolved else "$exports$resolved"
+    }
+
+    /**
+     * Intercepts newly generated keys from command stdout and saves them straight into
+     * the encrypted Vault without ever returning the raw key to the AI.
+     *
+     * Supports two blind-capture paths:
+     * 1. Marker lines: `RIKKAHUB_SECRET_SET:ALIAS=VALUE`
+     * 2. Explicit `saveAlias` (with optional dot-separated `saveJsonKey`, e.g. `access_token` or `data.api_key`).
+     */
+    fun captureSecretsFromOutput(
+        stdout: String,
+        saveAlias: String? = null,
+        saveJsonKey: String? = null,
+    ): SecretCaptureResult {
+        val savedAliases = LinkedHashSet<String>()
+
+        // 1. Intercept RIKKAHUB_SECRET_SET:ALIAS=VALUE lines
+        val cleanedLines = stdout.lines().map { line ->
+            val match = SECRET_SET_LINE_REGEX.matchEntire(line.trim())
+            if (match != null) {
+                val alias = normalizeSecretAlias(match.groupValues[1])
+                val value = match.groupValues[2].trim()
+                if (value.isNotEmpty()) {
+                    saveSecret(alias = alias, secretValue = value)
+                    savedAliases.add(alias)
+                    "[SAVED_TO_VAULT:$alias]"
+                } else {
+                    line
+                }
+            } else {
+                line
+            }
+        }
+        var workingStdout = cleanedLines.joinToString("\n")
+
+        // 2. Capture from explicit saveAlias parameter
+        if (!saveAlias.isNullOrBlank()) {
+            val normalizedAlias = normalizeSecretAlias(saveAlias)
+            val extracted = extractSecretValue(stdout, saveJsonKey)
+            if (!extracted.isNullOrBlank()) {
+                saveSecret(alias = normalizedAlias, secretValue = extracted)
+                savedAliases.add(normalizedAlias)
+                workingStdout = if (workingStdout.trim() == extracted) {
+                    "[SAVED_TO_VAULT:$normalizedAlias]"
+                } else {
+                    workingStdout.replace(extracted, "[SAVED_TO_VAULT:$normalizedAlias]")
+                }
+            }
+        }
+
+        // 3. Final redaction pass so no saved secret (old or newly captured) can leak
+        val sanitized = redactSecrets(workingStdout)
+        return SecretCaptureResult(
+            sanitizedStdout = sanitized,
+            savedAliases = savedAliases.toList(),
+        )
+    }
+
+    private fun extractSecretValue(stdout: String, jsonKeyPath: String?): String? {
+        val trimmed = stdout.trim()
+        if (trimmed.isEmpty()) return null
+
+        if (!jsonKeyPath.isNullOrBlank()) {
+            val parsed = runCatching { JsonInstant.parseToJsonElement(trimmed) }.getOrNull()
+                ?: run {
+                    // Fallback: try parsing the last JSON object line in stdout
+                    trimmed.lines().asReversed().firstNotNullOfOrNull { line ->
+                        runCatching { JsonInstant.parseToJsonElement(line.trim()) }.getOrNull()
+                    }
+                }
+            if (parsed != null) {
+                var current: JsonElement = parsed
+                for (segment in jsonKeyPath.split('.').filter { it.isNotBlank() }) {
+                    val obj = runCatching { current.jsonObject }.getOrNull() ?: return null
+                    current = obj[segment] ?: return null
+                }
+                val value = runCatching { current.jsonPrimitive.contentOrNull }.getOrNull()?.trim()
+                if (!value.isNullOrEmpty()) return value
+            }
+            return null
+        }
+
+        return trimmed.lines()
+            .map { it.trim() }
+            .lastOrNull { it.isNotEmpty() && !it.startsWith("[SAVED_TO_VAULT:") }
     }
 
     /**
