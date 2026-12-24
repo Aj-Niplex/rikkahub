@@ -17,6 +17,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -50,11 +53,19 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Key01
+import me.rerere.hugeicons.stroke.View
+import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Notification01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.local.REQUEST_SECRET_TOOL_NAME
+import me.rerere.rikkahub.data.secret.SecretVault
+import me.rerere.rikkahub.data.secret.formatSecretPlaceholder
+import me.rerere.rikkahub.data.secret.normalizeSecretAlias
+import org.koin.compose.koinInject
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.ui.components.message.tools.DefaultToolPreview
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
@@ -150,9 +161,13 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
 ) {
-    // ask_user 是交互式问答流程, 不走注册式渲染框架
+    // ask_user 和 request_secret 是交互式流程, 不走注册式渲染框架
     if (tool.toolName == ASK_USER_TOOL_NAME) {
         AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
+        return
+    }
+    if (tool.toolName == REQUEST_SECRET_TOOL_NAME) {
+        RequestSecretToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
         return
     }
 
@@ -536,6 +551,216 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                             modifier = Modifier.padding(start = 4.dp),
                         )
                     }
+                }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChainOfThoughtScope.RequestSecretToolStep(
+    tool: UIMessagePart.Tool,
+    loading: Boolean,
+    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)?,
+) {
+    val secretVault: SecretVault = koinInject()
+    val isPending = tool.isPending
+    val isAnswered = tool.approvalState is ToolApprovalState.Answered
+    val arguments = tool.inputAsJson()
+
+    val rawAlias = remember(arguments) {
+        runCatching {
+            arguments.jsonObject["alias"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull().orEmpty()
+    }
+    val alias = remember(rawAlias) { normalizeSecretAlias(rawAlias) }
+    val placeholder = remember(alias) { formatSecretPlaceholder(alias) }
+    val label = remember(arguments, alias) {
+        runCatching {
+            arguments.jsonObject["label"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: alias
+    }
+    val reason = remember(arguments) {
+        runCatching {
+            arguments.jsonObject["reason"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull().orEmpty()
+    }
+    val suggestedExpiryDays = remember(arguments) {
+        runCatching {
+            arguments.jsonObject["suggested_expiry_days"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        }.getOrNull()?.takeIf { it > 0 }
+    }
+    val alreadyExists = remember(alias, isPending) { secretVault.hasSecret(alias) }
+
+    var secretInput by remember(tool.toolCallId) { mutableStateOf("") }
+    var showSecret by remember(tool.toolCallId) { mutableStateOf(false) }
+    var expiryDays by remember(tool.toolCallId, suggestedExpiryDays) {
+        mutableStateOf<Int?>(suggestedExpiryDays ?: 7)
+    }
+    var expanded by remember { mutableStateOf(style == ChainOfThoughtStyle.CARD || isPending) }
+
+    ControlledChainOfThoughtStep(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        icon = {
+            if (loading) {
+                DotLoading(size = 10.dp)
+            } else {
+                Icon(
+                    imageVector = HugeIcons.Key01,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = stepIconTint(),
+                )
+            }
+        },
+        label = {
+            Text(
+                text = if (alreadyExists && isPending) {
+                    "Refresh API key: $label"
+                } else {
+                    "API key vault: $label"
+                },
+                style = stepLabelTextStyle,
+                color = stepLabelColor(),
+                modifier = Modifier.shimmer(isLoading = loading),
+                maxLines = stepLabelMaxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        content = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (reason.isNotBlank()) {
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                if (isPending && onToolAnswer != null) {
+                    Text(
+                        text = "Encrypted on your device only. The AI only receives $placeholder.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    OutlinedTextField(
+                        value = secretInput,
+                        onValueChange = { secretInput = it },
+                        label = { Text(if (alreadyExists) "New secret key" else "Secret API key") },
+                        placeholder = { Text("Paste key for $alias") },
+                        singleLine = true,
+                        visualTransformation = if (showSecret) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showSecret = !showSecret }) {
+                                Icon(
+                                    imageVector = if (showSecret) HugeIcons.ViewOff else HugeIcons.View,
+                                    contentDescription = if (showSecret) "Hide key" else "Show key",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            null to "No expiry",
+                            7 to "7 days",
+                            30 to "30 days",
+                            90 to "90 days",
+                        ).forEach { (days, title) ->
+                            FilterChip(
+                                selected = expiryDays == days,
+                                onClick = { expiryDays = days },
+                                label = { Text(title, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val cancelledPayload = buildJsonObject {
+                                    put("status", JsonPrimitive("cancelled"))
+                                    put("alias", JsonPrimitive(alias))
+                                }
+                                onToolAnswer(tool.toolCallId, cancelledPayload.toString())
+                            },
+                        ) {
+                            Text("Cancel")
+                        }
+                        FilledTonalButton(
+                            enabled = secretInput.isNotBlank(),
+                            onClick = {
+                                val saved = secretVault.saveSecret(
+                                    alias = alias,
+                                    secretValue = secretInput,
+                                    label = label,
+                                    note = reason,
+                                    expiresInDays = expiryDays,
+                                )
+                                secretInput = ""
+                                val safePayload = buildJsonObject {
+                                    put("status", JsonPrimitive("saved"))
+                                    put("alias", JsonPrimitive(saved.alias))
+                                    put("placeholder", JsonPrimitive(saved.placeholder))
+                                    saved.expiresAtMillis?.let {
+                                        put("expiresAtMillis", JsonPrimitive(it))
+                                    }
+                                    put(
+                                        "note",
+                                        JsonPrimitive(
+                                            "Secret stored securely on device. Use ${saved.placeholder} in MCP or Workspace commands."
+                                        )
+                                    )
+                                }
+                                onToolAnswer(tool.toolCallId, safePayload.toString())
+                            },
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.Tick01,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Save to Vault",
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                    }
+                } else if (isAnswered) {
+                    val answeredState = tool.approvalState as ToolApprovalState.Answered
+                    val answerJson = runCatching {
+                        JsonInstant.parseToJsonElement(answeredState.answer).jsonObject
+                    }.getOrNull()
+                    val status = answerJson?.get("status")?.jsonPrimitive?.contentOrNull
+                    val summary = when (status) {
+                        "saved" -> "Saved securely to Vault as $placeholder (hidden from AI)"
+                        "cancelled" -> "Cancelled by user"
+                        else -> "Completed"
+                    }
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         },
