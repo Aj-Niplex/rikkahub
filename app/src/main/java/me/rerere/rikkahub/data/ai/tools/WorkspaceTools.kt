@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -252,6 +254,8 @@ private fun createShellTool(
                     "processes left running with `&` are killed when the command returns. "
             )
         }
+        append("Saved API Key Vault secrets are automatically available as environment variables (\$ALIAS) and {{secret:ALIAS}} placeholders. ")
+        append("When a command generates or refreshes a new API key or token, pass save_secret_alias (and optionally save_secret_json_key) or print a line RIKKAHUB_SECRET_SET:ALIAS=VALUE so the app auto-saves the key to the device Vault and masks only the key while still returning the rest of the command result to you. ")
         append("Requires Rootfs to be installed and ready.")
     },
     parameters = {
@@ -290,6 +294,20 @@ private fun createShellTool(
                         }
                     )
                 })
+                put("save_secret_alias", buildJsonObject {
+                    put("type", "string")
+                    put(
+                        "description",
+                        "Optional Vault alias (e.g. GITHUB_TOKEN). If set, the app extracts the newly generated key/token from stdout, auto-saves it to the encrypted device Vault, and masks only the secret value before returning the command result to you."
+                    )
+                })
+                put("save_secret_json_key", buildJsonObject {
+                    put("type", "string")
+                    put(
+                        "description",
+                        "Optional JSON field name or dot-path (e.g. access_token or data.api_key) to extract from JSON stdout when save_secret_alias is set."
+                    )
+                })
                 if (background != null) {
                     put("run_in_background", buildJsonObject {
                         put("type", "boolean")
@@ -309,7 +327,9 @@ private fun createShellTool(
     execute = {
         val params = it.jsonObject
         val rawCommand = params.string("command") ?: error("command is required")
-        val command = secretVault?.resolvePlaceholders(rawCommand) ?: rawCommand
+        val saveSecretAlias = params.string("save_secret_alias")
+        val saveSecretJsonKey = params.string("save_secret_json_key")
+        val command = secretVault?.prepareShellCommand(rawCommand) ?: rawCommand
         val cwd = layout.relativeToWorkspace(params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
         val output = if (runInBackground && background != null) {
@@ -320,14 +340,23 @@ private fun createShellTool(
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
             val result = workspaceRepository.executeCommand(workspaceId, command, cwd, timeoutMillis)
-            val safeStdout = secretVault?.redactSecrets(result.stdout) ?: result.stdout
+            val capture = secretVault?.captureSecretsFromOutput(
+                stdout = result.stdout,
+                saveAlias = saveSecretAlias,
+                saveJsonKey = saveSecretJsonKey,
+            )
+            val safeStdout = capture?.sanitizedStdout ?: result.stdout
             val safeStderr = secretVault?.redactSecrets(result.stderr) ?: result.stderr
+            val savedAliases = capture?.savedAliases.orEmpty()
             buildJsonObject {
                 put("exitCode", result.exitCode)
                 put("stdout", safeStdout)
                 put("stderr", safeStderr)
                 put("timedOut", result.timedOut)
                 if (result.truncated) put("truncated", true)
+                if (savedAliases.isNotEmpty()) {
+                    put("savedSecrets", buildJsonArray { savedAliases.forEach { add(it) } })
+                }
             }
         }
         listOf(UIMessagePart.Text(output.toString()))
