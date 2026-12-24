@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
+import java.net.URLEncoder
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -150,13 +151,23 @@ class SecretVault(
                 note = note.trim().ifEmpty { existing?.note.orEmpty() },
                 updatedAtMillis = now,
             )
+            val previous = records[normalized]
             val (ivBase64, cipherBase64) = encrypt(trimmedValue)
             records[normalized] = EncryptedSecretRecord(
                 metadata = metadata,
                 ivBase64 = ivBase64,
                 cipherTextBase64 = cipherBase64,
             )
-            persistToDiskLocked()
+            try {
+                persistToDiskLocked()
+            } catch (t: Throwable) {
+                if (previous != null) {
+                    records[normalized] = previous
+                } else {
+                    records.remove(normalized)
+                }
+                throw t
+            }
             publishEntriesLocked()
             return metadata
         }
@@ -165,12 +176,15 @@ class SecretVault(
     fun deleteSecret(alias: String): Boolean {
         val normalized = normalizeSecretAlias(alias)
         synchronized(lock) {
-            val removed = records.remove(normalized) != null
-            if (removed) {
+            val previous = records.remove(normalized) ?: return false
+            try {
                 persistToDiskLocked()
-                publishEntriesLocked()
+            } catch (t: Throwable) {
+                records[normalized] = previous
+                throw t
             }
-            return removed
+            publishEntriesLocked()
+            return true
         }
     }
 
@@ -258,10 +272,10 @@ class SecretVault(
         }
         var workingStdout = cleanedLines.joinToString("\n")
 
-        // 2. Capture from explicit saveAlias parameter (only when command succeeded)
-        if (allowExplicitSave && !saveAlias.isNullOrBlank()) {
+        // 2. Capture from explicit saveAlias parameter (only when command succeeded and no marker already saved)
+        if (allowExplicitSave && savedAliases.isEmpty() && !saveAlias.isNullOrBlank()) {
             val normalizedAlias = normalizeSecretAlias(saveAlias)
-            val extracted = extractSecretValue(stdout, saveJsonKey)
+            val extracted = extractSecretValue(workingStdout, saveJsonKey)
             if (!extracted.isNullOrBlank()) {
                 saveSecret(alias = normalizedAlias, secretValue = extracted)
                 savedAliases.add(normalizedAlias)
@@ -361,8 +375,34 @@ class SecretVault(
 
         var scrubbed = text
         for ((alias, secret) in decryptedPairs) {
+            val marker = "[REDACTED:$alias]"
             if (scrubbed.contains(secret)) {
-                scrubbed = scrubbed.replace(secret, "[REDACTED:$alias]")
+                scrubbed = scrubbed.replace(secret, marker)
+            }
+            if (secret.length >= 6) {
+                val bytes = secret.toByteArray(Charsets.UTF_8)
+                val b64Std = Base64.encodeToString(bytes, Base64.NO_WRAP).trimEnd('=')
+                if (b64Std.length >= 8 && scrubbed.contains(b64Std)) {
+                    scrubbed = scrubbed.replace("$b64Std==", marker)
+                        .replace("$b64Std=", marker)
+                        .replace(b64Std, marker)
+                }
+                val b64Url = Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE).trimEnd('=')
+                if (b64Url != b64Std && b64Url.length >= 8 && scrubbed.contains(b64Url)) {
+                    scrubbed = scrubbed.replace("$b64Url==", marker)
+                        .replace("$b64Url=", marker)
+                        .replace(b64Url, marker)
+                }
+                val urlEncoded = runCatching { URLEncoder.encode(secret, "UTF-8") }.getOrNull()
+                if (!urlEncoded.isNullOrEmpty() && urlEncoded != secret && scrubbed.contains(urlEncoded)) {
+                    scrubbed = scrubbed.replace(urlEncoded, marker)
+                }
+                if (secret.length >= 8) {
+                    val hexLower = bytes.joinToString("") { "%02x".format(it) }
+                    if (scrubbed.contains(hexLower, ignoreCase = true)) {
+                        scrubbed = scrubbed.replace(hexLower, marker, ignoreCase = true)
+                    }
+                }
             }
         }
         return scrubbed
@@ -404,7 +444,7 @@ class SecretVault(
     }
 
     private fun persistToDiskLocked() {
-        runCatching {
+        try {
             val payload = VaultFilePayload(
                 version = 1,
                 records = records.values.toList(),
@@ -416,8 +456,9 @@ class SecretVault(
                 vaultFile.writeText(json)
                 tmpFile.delete()
             }
-        }.onFailure {
-            Log.e(TAG, "Failed to persist secret vault", it)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to persist secret vault", t)
+            throw t
         }
     }
 
