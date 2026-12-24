@@ -237,6 +237,7 @@ class SecretVault(
         stdout: String,
         saveAlias: String? = null,
         saveJsonKey: String? = null,
+        allowExplicitSave: Boolean = true,
     ): SecretCaptureResult {
         val savedAliases = LinkedHashSet<String>()
 
@@ -259,17 +260,17 @@ class SecretVault(
         }
         var workingStdout = cleanedLines.joinToString("\n")
 
-        // 2. Capture from explicit saveAlias parameter
-        if (!saveAlias.isNullOrBlank()) {
+        // 2. Capture from explicit saveAlias parameter (only when command succeeded)
+        if (allowExplicitSave && !saveAlias.isNullOrBlank()) {
             val normalizedAlias = normalizeSecretAlias(saveAlias)
             val extracted = extractSecretValue(stdout, saveJsonKey)
             if (!extracted.isNullOrBlank()) {
                 saveSecret(alias = normalizedAlias, secretValue = extracted)
                 savedAliases.add(normalizedAlias)
-                workingStdout = if (workingStdout.trim() == extracted) {
-                    "[SAVED_TO_VAULT:$normalizedAlias]"
-                } else {
-                    workingStdout.replace(extracted, "[SAVED_TO_VAULT:$normalizedAlias]")
+                workingStdout = when {
+                    workingStdout.trim() == extracted -> "[SAVED_TO_VAULT:$normalizedAlias]"
+                    extracted.length >= MIN_REDACT_LENGTH -> workingStdout.replace(extracted, "[SAVED_TO_VAULT:$normalizedAlias]")
+                    else -> workingStdout
                 }
             }
         }
@@ -288,11 +289,9 @@ class SecretVault(
 
         if (!jsonKeyPath.isNullOrBlank()) {
             val parsed = runCatching { JsonInstant.parseToJsonElement(trimmed) }.getOrNull()
-                ?: run {
-                    // Fallback: try parsing the last JSON object line in stdout
-                    trimmed.lines().asReversed().firstNotNullOfOrNull { line ->
-                        runCatching { JsonInstant.parseToJsonElement(line.trim()) }.getOrNull()
-                    }
+                ?: extractLastJsonObject(trimmed)
+                ?: trimmed.lines().asReversed().firstNotNullOfOrNull { line ->
+                    runCatching { JsonInstant.parseToJsonElement(line.trim()) }.getOrNull()
                 }
             if (parsed != null) {
                 var current: JsonElement = parsed
@@ -309,6 +308,40 @@ class SecretVault(
         return trimmed.lines()
             .map { it.trim() }
             .lastOrNull { it.isNotEmpty() && !it.startsWith("[SAVED_TO_VAULT:") }
+    }
+
+    private fun extractLastJsonObject(text: String): JsonElement? {
+        val end = text.lastIndexOf('}')
+        if (end < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in end downTo 0) {
+            val ch = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '}' -> depth++
+                '{' -> {
+                    depth--
+                    if (depth == 0) {
+                        return runCatching {
+                            JsonInstant.parseToJsonElement(text.substring(i, end + 1))
+                        }.getOrNull()
+                    }
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -409,10 +442,10 @@ class SecretVault(
         _entries.value = records.values.map { it.metadata }.sortedBy { it.alias }
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(): SecretKey = synchronized(lock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        if (existing != null) return@synchronized existing
 
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
@@ -424,7 +457,7 @@ class SecretVault(
             .setKeySize(256)
             .build()
         keyGenerator.init(spec)
-        return keyGenerator.generateKey()
+        keyGenerator.generateKey()
     }
 
     private fun encrypt(plainText: String): Pair<String, String> {
