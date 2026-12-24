@@ -166,7 +166,7 @@ internal class McpSessionRegistry(
         }
     }
 
-    suspend fun addClient(configInput: McpServerConfig) {
+    suspend fun addClient(configInput: McpServerConfig, forceReconnect: Boolean = false) {
         // SettingsStore 是配置真源。旧任务排队后可能晚于新配置执行，不能再写回旧快照。
         val desiredConfig = settingsStore.settingsFlow.value.mcpServers.find { it.id == configInput.id }
         if (desiredConfig == null) {
@@ -184,7 +184,7 @@ internal class McpSessionRegistry(
             session = session,
             requestedConfig = desiredConfig,
             cancelPendingReconnect = true,
-            forceReconnect = false,
+            forceReconnect = forceReconnect,
         )
     }
 
