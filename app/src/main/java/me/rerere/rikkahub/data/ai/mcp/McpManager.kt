@@ -14,7 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -28,7 +27,6 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.secret.SecretVault
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -45,7 +43,6 @@ class McpManager(
     private val settingsStore: SettingsStore,
     private val appScope: AppScope,
     private val filesManager: FilesManager,
-    private val secretVault: SecretVault,
 ) {
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -88,7 +85,6 @@ class McpManager(
         httpClient = httpClient,
         oauthCoordinator = oauthCoordinator,
         statusStore = statusStore,
-        secretVault = secretVault,
     )
 
     init {
@@ -97,20 +93,6 @@ class McpManager(
                 .map { settings -> settings.mcpServers }
                 .distinctUntilChanged()
                 .collect(sessionRegistry::reconcile)
-        }
-        appScope.launch {
-            secretVault.entries
-                .drop(1)
-                .collect {
-                    settingsStore.settingsFlow.value.mcpServers
-                        .filter { server ->
-                            server.commonOptions.enable &&
-                                server.commonOptions.headers.any { (_, value) ->
-                                    secretVault.containsPlaceholders(value)
-                                }
-                        }
-                        .forEach { server -> sessionRegistry.addClient(server, forceReconnect = true) }
-                }
         }
     }
 
@@ -133,23 +115,20 @@ class McpManager(
     }
 
     suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): List<UIMessagePart> {
-        val resolvedArgs = secretVault.resolveJsonElement(args) as JsonObject
         val result = try {
-            sessionRegistry.callTool(serverId, toolName, resolvedArgs)
+            sessionRegistry.callTool(serverId, toolName, args)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            val safeError = secretVault.redactSecrets(e.message ?: e.javaClass.name)
-            return listOf(UIMessagePart.Text("Failed to execute MCP tool: $safeError"))
+        } catch (e: McpClientUnavailableException) {
+            return listOf(UIMessagePart.Text("Failed to execute MCP tool: ${e.message ?: e.javaClass.name}"))
         }
-        val parts = result.content.map { content ->
+        return result.content.map { content ->
             when (content) {
                 is TextContent -> UIMessagePart.Text(content.text)
                 is ImageContent -> convertImageContentToFilePart(content)
                 else -> UIMessagePart.Text(JsonInstant.encodeToString(content))
             }
         }
-        return secretVault.redactParts(parts)
     }
 
     suspend fun addClient(config: McpServerConfig) = sessionRegistry.addClient(config)
