@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.secret.SecretVault
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.service.BackgroundShellManager
@@ -46,6 +47,7 @@ class ChatToolFactory(
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
+    private val secretVault: SecretVault,
 ) {
     suspend fun createTools(
         settings: Settings,
@@ -101,7 +103,13 @@ class ChatToolFactory(
         // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到
         val canReadToolOutputs = workspaceTools.isNotEmpty() &&
             assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs == true
-        return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
+        val redactedTools = tools.map(::withSecretRedaction)
+        return if (canReadToolOutputs) redactedTools.map(::withOutputTruncation) else redactedTools
+    }
+
+    private fun withSecretRedaction(tool: Tool): Tool {
+        val execute = tool.execute
+        return tool.copy(execute = { secretVault.redactParts(execute(it)) })
     }
 
     private fun withOutputTruncation(tool: Tool): Tool {
@@ -149,6 +157,6 @@ class ChatToolFactory(
             )
             return emptyList()
         }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, conversationId, backgroundShellManager)
+        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, conversationId, backgroundShellManager, secretVault)
     }
 }
