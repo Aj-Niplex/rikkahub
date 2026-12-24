@@ -35,7 +35,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.secret.SecretVault
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
@@ -98,7 +97,6 @@ internal class McpSessionRegistry(
     private val httpClient: HttpClient,
     private val oauthCoordinator: McpOAuthCoordinator,
     private val statusStore: McpStatusStore,
-    private val secretVault: SecretVault,
 ) {
     private val sessions = ConcurrentHashMap<Uuid, McpSession>()
 
@@ -166,7 +164,7 @@ internal class McpSessionRegistry(
         }
     }
 
-    suspend fun addClient(configInput: McpServerConfig, forceReconnect: Boolean = false) {
+    suspend fun addClient(configInput: McpServerConfig) {
         // SettingsStore 是配置真源。旧任务排队后可能晚于新配置执行，不能再写回旧快照。
         val desiredConfig = settingsStore.settingsFlow.value.mcpServers.find { it.id == configInput.id }
         if (desiredConfig == null) {
@@ -184,7 +182,7 @@ internal class McpSessionRegistry(
             session = session,
             requestedConfig = desiredConfig,
             cancelPendingReconnect = true,
-            forceReconnect = forceReconnect,
+            forceReconnect = false,
         )
     }
 
@@ -445,9 +443,7 @@ internal class McpSessionRegistry(
 
     private fun HttpRequestBuilder.appendResolvedHeaders(config: McpServerConfig) {
         headers.appendAll(StringValues.build {
-            config.resolvedHeaders().forEach { (name, value) ->
-                append(name, secretVault.resolvePlaceholders(value))
-            }
+            config.resolvedHeaders().forEach { (name, value) -> append(name, value) }
         })
     }
 
