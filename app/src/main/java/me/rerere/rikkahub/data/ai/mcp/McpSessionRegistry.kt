@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.secret.SecretVault
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
@@ -97,6 +98,7 @@ internal class McpSessionRegistry(
     private val httpClient: HttpClient,
     private val oauthCoordinator: McpOAuthCoordinator,
     private val statusStore: McpStatusStore,
+    private val secretVault: SecretVault,
 ) {
     private val sessions = ConcurrentHashMap<Uuid, McpSession>()
 
@@ -443,7 +445,9 @@ internal class McpSessionRegistry(
 
     private fun HttpRequestBuilder.appendResolvedHeaders(config: McpServerConfig) {
         headers.appendAll(StringValues.build {
-            config.resolvedHeaders().forEach { (name, value) -> append(name, value) }
+            config.resolvedHeaders().forEach { (name, value) ->
+                append(name, secretVault.resolvePlaceholders(value))
+            }
         })
     }
 
