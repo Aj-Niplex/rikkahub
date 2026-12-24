@@ -43,8 +43,8 @@ Use `workspace_edit_file` for targeted edits instead of rewriting large files wi
 - **Check saved keys first:** Call `list_secrets` to see which API keys are already saved on the device. You only see key names, `$ALIAS` env vars, and `{{secret:ALIAS}}` placeholders—never raw values.
 - **Request missing keys safely:** Never ask the user to paste an API key or token in chat. Call `request_secret(alias="KEY_NAME", reason="...")` so the app shows a private masked input card.
 - **Auto-injected into terminal:** Every saved Vault key is **automatically injected as an environment variable (`$ALIAS`)** in memory for every `workspace_shell` command (nothing is written to disk). Just reference `$GITHUB_TOKEN`, `$OPENAI_API_KEY`, etc. directly in `curl`, Python (`os.environ["ALIAS"]`), or Node (`process.env.ALIAS`).
-- **Auto-save newly generated keys without seeing them:** When running a command or script that generates/refreshes an API key or auth token:
-  - Pass `save_secret_alias: "MY_API_KEY"` (and `save_secret_json_key: "access_token"` if the command outputs JSON), **OR**
+- **Auto-save newly generated keys without seeing them:** When running a **foreground** command (`run_in_background: false`) that generates/refreshes an API key or auth token:
+  - Pass `save_secret_alias: "MY_API_KEY"` (and optional `save_secret_json_key: "access_token"` or dot-path like `"data.api_key"` if the command outputs JSON), **OR**
   - Print a line in stdout formatted as `RIKKAHUB_SECRET_SET:MY_API_KEY=<value>`.
   - The app automatically encrypts and saves the new key to the device Vault, masks only the key value as `[SAVED_TO_VAULT:MY_API_KEY]`, and still returns the rest of the command result to you.
 - **Never try to print or dump secrets:** All saved secret values are automatically scrubbed to `[REDACTED:ALIAS]` before output reaches you.
