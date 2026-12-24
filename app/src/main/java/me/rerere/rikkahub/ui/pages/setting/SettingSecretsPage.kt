@@ -202,13 +202,18 @@ fun SettingSecretsPage() {
             existing = null,
             onDismiss = { showCreateDialog = false },
             onSave = { alias, label, value ->
-                secretVault.saveSecret(
-                    alias = alias,
-                    secretValue = value,
-                    label = label,
-                )
-                showCreateDialog = false
-                toaster.show("Saved ${normalizeSecretAlias(alias)} to Vault")
+                runCatching {
+                    secretVault.saveSecret(
+                        alias = alias,
+                        secretValue = value,
+                        label = label,
+                    )
+                }.onSuccess {
+                    showCreateDialog = false
+                    toaster.show("Saved ${normalizeSecretAlias(alias)} to Vault")
+                }.onFailure { err ->
+                    toaster.show("Failed to save key: ${err.message ?: "storage error"}")
+                }
             },
         )
     }
@@ -218,13 +223,18 @@ fun SettingSecretsPage() {
             existing = target,
             onDismiss = { editingTarget = null },
             onSave = { alias, label, value ->
-                secretVault.saveSecret(
-                    alias = alias,
-                    secretValue = value,
-                    label = label,
-                )
-                editingTarget = null
-                toaster.show("Updated ${target.alias}")
+                runCatching {
+                    secretVault.saveSecret(
+                        alias = alias,
+                        secretValue = value,
+                        label = label,
+                    )
+                }.onSuccess {
+                    editingTarget = null
+                    toaster.show("Updated ${target.alias}")
+                }.onFailure { err ->
+                    toaster.show("Failed to update key: ${err.message ?: "storage error"}")
+                }
             },
         )
     }
@@ -238,9 +248,14 @@ fun SettingSecretsPage() {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    secretVault.deleteSecret(target.alias)
-                    deletingTarget = null
-                    toaster.show("Deleted ${target.alias}")
+                    runCatching {
+                        secretVault.deleteSecret(target.alias)
+                    }.onSuccess {
+                        deletingTarget = null
+                        toaster.show("Deleted ${target.alias}")
+                    }.onFailure { err ->
+                        toaster.show("Failed to delete key: ${err.message ?: "storage error"}")
+                    }
                 }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
