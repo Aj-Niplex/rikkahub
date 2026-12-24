@@ -333,7 +333,13 @@ private fun createShellTool(
         val cwd = layout.relativeToWorkspace(params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
         val output = if (runInBackground && background != null) {
-            background.manager.start(background.conversationId, workspaceId, command, cwd).toJson()
+            background.manager.start(
+                conversationId = background.conversationId,
+                workspaceId = workspaceId,
+                command = command,
+                cwd = cwd,
+                displayCommand = rawCommand,
+            ).toJson()
         } else {
             val timeoutMillis = params.string("timeout")?.toLongOrNull()
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
@@ -344,6 +350,7 @@ private fun createShellTool(
                 stdout = result.stdout,
                 saveAlias = saveSecretAlias,
                 saveJsonKey = saveSecretJsonKey,
+                allowExplicitSave = result.exitCode == 0 && !result.timedOut,
             )
             val safeStdout = capture?.sanitizedStdout ?: result.stdout
             val safeStderr = secretVault?.redactSecrets(result.stderr) ?: result.stderr
