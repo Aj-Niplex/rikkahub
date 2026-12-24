@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -216,14 +217,30 @@ class SecretVault(
      *    for the duration of this command only (nothing is written to disk).
      */
     fun prepareShellCommand(rawCommand: String): String {
-        val resolved = resolvePlaceholders(rawCommand)
         val snapshot = synchronized(lock) { records.values.toList() }
-        if (snapshot.isEmpty()) return resolved
+        if (snapshot.isEmpty()) return rawCommand
+
+        val referencedAliases = LinkedHashSet<String>()
+        // Replace {{secret:ALIAS}} placeholders with safe shell ${ENV_VAR} references
+        // instead of interpolating raw unescaped secret values into the command string.
+        val rewritten = PLACEHOLDER_REGEX.replace(rawCommand) { match ->
+            val alias = normalizeSecretAlias(match.groupValues[1])
+            val rec = snapshot.firstOrNull { it.metadata.alias == alias }
+            if (rec != null && ENV_VAR_REGEX.matches(rec.metadata.envVarName)) {
+                referencedAliases.add(alias)
+                "\${${rec.metadata.envVarName}}"
+            } else {
+                match.value
+            }
+        }
 
         val exports = buildString {
             snapshot.forEach { record ->
                 val envName = record.metadata.envVarName
                 if (!ENV_VAR_REGEX.matches(envName)) return@forEach
+                val isReferenced = record.metadata.alias in referencedAliases ||
+                    rewritten.contains(envName)
+                if (!isReferenced) return@forEach
                 val value = runCatching {
                     decrypt(record.ivBase64, record.cipherTextBase64)
                 }.getOrNull() ?: return@forEach
@@ -234,7 +251,30 @@ class SecretVault(
                 append("; ")
             }
         }
-        return if (exports.isEmpty()) resolved else "$exports$resolved"
+        return if (exports.isEmpty()) rewritten else "$exports$rewritten"
+    }
+
+    /**
+     * Read-only scrubbing for log tails, stderr, and background output:
+     * strips any `RIKKAHUB_SECRET_SET:ALIAS=...` lines without mutating the Vault,
+     * then scrubs all saved secrets.
+     */
+    fun scrubSecretSetLinesAndRedact(text: String): String {
+        if (text.isEmpty()) return text
+        val scrubbedLines = if (text.contains("RIKKAHUB_SECRET_SET:")) {
+            text.lines().joinToString("\n") { line ->
+                val match = SECRET_SET_LINE_REGEX.matchEntire(line.trim())
+                if (match != null) {
+                    val alias = normalizeSecretAlias(match.groupValues[1])
+                    "[REDACTED_SECRET_SET:$alias]"
+                } else {
+                    line
+                }
+            }
+        } else {
+            text
+        }
+        return redactSecrets(scrubbedLines)
     }
 
     /**
@@ -260,9 +300,17 @@ class SecretVault(
                 val alias = normalizeSecretAlias(match.groupValues[1])
                 val value = match.groupValues[2].trim()
                 if (value.isNotEmpty()) {
-                    saveSecret(alias = alias, secretValue = value)
-                    savedAliases.add(alias)
-                    "[SAVED_TO_VAULT:$alias]"
+                    val savedOk = runCatching {
+                        saveSecret(alias = alias, secretValue = value)
+                    }.onFailure {
+                        Log.e(TAG, "Failed to save captured secret for $alias", it)
+                    }.isSuccess
+                    if (savedOk) {
+                        savedAliases.add(alias)
+                        "[SAVED_TO_VAULT:$alias]"
+                    } else {
+                        "[SAVE_FAILED_REDACTED:$alias]"
+                    }
                 } else {
                     line
                 }
@@ -277,11 +325,20 @@ class SecretVault(
             val normalizedAlias = normalizeSecretAlias(saveAlias)
             val extracted = extractSecretValue(workingStdout, saveJsonKey)
             if (!extracted.isNullOrBlank()) {
-                saveSecret(alias = normalizedAlias, secretValue = extracted)
-                savedAliases.add(normalizedAlias)
+                val savedOk = runCatching {
+                    saveSecret(alias = normalizedAlias, secretValue = extracted)
+                }.onFailure {
+                    Log.e(TAG, "Failed to save captured secret for $normalizedAlias", it)
+                }.isSuccess
+                val replacement = if (savedOk) {
+                    savedAliases.add(normalizedAlias)
+                    "[SAVED_TO_VAULT:$normalizedAlias]"
+                } else {
+                    "[SAVE_FAILED_REDACTED:$normalizedAlias]"
+                }
                 workingStdout = when {
-                    workingStdout.trim() == extracted -> "[SAVED_TO_VAULT:$normalizedAlias]"
-                    extracted.length >= MIN_REDACT_LENGTH -> workingStdout.replace(extracted, "[SAVED_TO_VAULT:$normalizedAlias]")
+                    workingStdout.trim() == extracted -> replacement
+                    extracted.length >= MIN_REDACT_LENGTH -> workingStdout.replace(extracted, replacement)
                     else -> workingStdout
                 }
             }
@@ -327,21 +384,22 @@ class SecretVault(
         if (end < 0) return null
         var depth = 0
         var inString = false
-        var escaped = false
         for (i in end downTo 0) {
             val ch = text[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
+            if (ch == '"') {
+                var backslashes = 0
+                var j = i - 1
+                while (j >= 0 && text[j] == '\\') {
+                    backslashes++
+                    j--
+                }
+                if (backslashes % 2 == 0) {
+                    inString = !inString
                 }
                 continue
             }
+            if (inString) continue
             when (ch) {
-                '"' -> inString = true
                 '}' -> depth++
                 '{' -> {
                     depth--
@@ -394,8 +452,23 @@ class SecretVault(
                         .replace(b64Url, marker)
                 }
                 val urlEncoded = runCatching { URLEncoder.encode(secret, "UTF-8") }.getOrNull()
-                if (!urlEncoded.isNullOrEmpty() && urlEncoded != secret && scrubbed.contains(urlEncoded)) {
-                    scrubbed = scrubbed.replace(urlEncoded, marker)
+                if (!urlEncoded.isNullOrEmpty() && urlEncoded != secret) {
+                    if (scrubbed.contains(urlEncoded)) {
+                        scrubbed = scrubbed.replace(urlEncoded, marker)
+                    }
+                    val urlEncodedPct20 = urlEncoded.replace("+", "%20")
+                    if (urlEncodedPct20 != urlEncoded && scrubbed.contains(urlEncodedPct20)) {
+                        scrubbed = scrubbed.replace(urlEncodedPct20, marker)
+                    }
+                }
+                val jsonEscaped = secret
+                    .replace("\\", "\\\\")
+                    .replace("\"", "\\\"")
+                    .replace("\n", "\\n")
+                    .replace("\r", "\\r")
+                    .replace("\t", "\\t")
+                if (jsonEscaped != secret && scrubbed.contains(jsonEscaped)) {
+                    scrubbed = scrubbed.replace(jsonEscaped, marker)
                 }
                 if (secret.length >= 8) {
                     val hexLower = bytes.joinToString("") { "%02x".format(it) }
@@ -437,7 +510,11 @@ class SecretVault(
                     records[normalizeSecretAlias(rec.metadata.alias)] = rec
                 }
             }.onFailure {
-                Log.e(TAG, "Failed to load secret vault from disk", it)
+                Log.e(TAG, "Failed to load secret vault from disk; backing up corrupt file", it)
+                runCatching {
+                    val corruptBackup = File(vaultFile.parentFile, "${vaultFile.name}.corrupt")
+                    vaultFile.renameTo(corruptBackup)
+                }.getOrNull()
             }
             publishEntriesLocked()
         }
@@ -451,10 +528,14 @@ class SecretVault(
             )
             val json = JsonInstant.encodeToString(payload)
             val tmpFile = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
-            tmpFile.writeText(json)
-            if (!tmpFile.renameTo(vaultFile)) {
-                vaultFile.writeText(json)
+            try {
+                tmpFile.writeText(json)
+                if (!tmpFile.renameTo(vaultFile)) {
+                    throw IOException("Failed to atomically replace secret vault file")
+                }
+            } catch (t: Throwable) {
                 tmpFile.delete()
+                throw t
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to persist secret vault", t)
