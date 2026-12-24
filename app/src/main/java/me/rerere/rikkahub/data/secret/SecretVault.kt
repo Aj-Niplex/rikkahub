@@ -99,7 +99,7 @@ private fun shellSingleQuote(value: String): String =
  *
  * - The AI only ever sees key nicknames/availability—never raw values.
  * - Saved keys are automatically injected as environment variables (`$ALIAS`) and
- *   `{{secret:ALIAS}}` placeholders into terminal commands and MCP requests.
+ *   `{{secret:ALIAS}}` placeholders into workspace terminal commands.
  * - Newly generated keys from terminal commands can be captured and saved straight into
  *   the Vault in memory while being scrubbed from all output returned to the AI.
  */
@@ -183,8 +183,6 @@ class SecretVault(
             Log.e(TAG, "Failed to decrypt secret $normalized", it)
         }.getOrNull()
     }
-
-    fun containsPlaceholders(text: String): Boolean = PLACEHOLDER_REGEX.containsMatchIn(text)
 
     /**
      * Replaces every `{{secret:ALIAS}}` placeholder with its decrypted value.
@@ -342,21 +340,6 @@ class SecretVault(
             }
         }
         return null
-    }
-
-    /**
-     * Recursively resolves `{{secret:ALIAS}}` inside JSON string values (e.g. MCP tool args).
-     */
-    fun resolveJsonElement(element: JsonElement): JsonElement = when (element) {
-        is JsonPrimitive -> if (element.isString && element.content.contains("{{")) {
-            JsonPrimitive(resolvePlaceholders(element.content))
-        } else {
-            element
-        }
-
-        is JsonArray -> JsonArray(element.map(::resolveJsonElement))
-
-        is JsonObject -> JsonObject(element.mapValues { (_, value) -> resolveJsonElement(value) })
     }
 
     /**
