@@ -109,7 +109,7 @@ class McpManager(
                                     secretVault.containsPlaceholders(value)
                                 }
                         }
-                        .forEach { server -> sessionRegistry.addClient(server) }
+                        .forEach { server -> sessionRegistry.addClient(server, forceReconnect = true) }
                 }
         }
     }
@@ -138,7 +138,7 @@ class McpManager(
             sessionRegistry.callTool(serverId, toolName, resolvedArgs)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: McpClientUnavailableException) {
+        } catch (e: Exception) {
             val safeError = secretVault.redactSecrets(e.message ?: e.javaClass.name)
             return listOf(UIMessagePart.Text("Failed to execute MCP tool: $safeError"))
         }
