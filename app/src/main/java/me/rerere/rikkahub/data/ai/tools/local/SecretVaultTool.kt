@@ -19,7 +19,7 @@ internal fun buildRequestSecretTool(): Tool = Tool(
         Call this tool with a short uppercase alias (for example GITHUB_TOKEN or OPENAI_API_KEY).
         The app displays a private masked input card and stores the real secret encrypted on-device without ever sharing it with you.
         You receive only confirmation metadata, its environment variable name (${'$'}ALIAS), and placeholder ({{secret:ALIAS}}).
-        Saved keys are automatically available as environment variables in workspace_shell and as {{secret:ALIAS}} in MCP headers/arguments.
+        Saved keys are automatically available as environment variables (${'$'}ALIAS) and {{secret:ALIAS}} placeholders in workspace_shell.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
