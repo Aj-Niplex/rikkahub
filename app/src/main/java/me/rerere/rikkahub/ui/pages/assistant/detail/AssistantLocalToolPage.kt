@@ -36,6 +36,7 @@ import me.rerere.hugeicons.stroke.ChartLineData01
 import me.rerere.hugeicons.stroke.ClipboardPaste
 import me.rerere.hugeicons.stroke.Clock01
 import me.rerere.hugeicons.stroke.JavaScript
+import me.rerere.hugeicons.stroke.Key01
 import me.rerere.hugeicons.stroke.MessageQuestion
 import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.hugeicons.stroke.Tap01
@@ -261,6 +262,14 @@ private fun AssistantLocalToolContent(
                 icon = HugeIcons.MessageQuestion,
                 title = R.string.assistant_page_local_tools_ask_user_title,
                 description = R.string.assistant_page_local_tools_ask_user_desc,
+            )
+            toolItem(
+                option = LocalToolOption.SecretVault,
+                icon = HugeIcons.Key01,
+                title = { Text("API Key Vault") },
+                description = {
+                    Text("Let the assistant request or refresh API keys via a private popup without ever seeing the raw key.")
+                },
             )
             toolItem(
                 option = LocalToolOption.ScreenTime,
