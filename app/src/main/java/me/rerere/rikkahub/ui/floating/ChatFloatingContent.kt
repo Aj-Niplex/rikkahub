@@ -78,6 +78,7 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Wrench01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.local.REQUEST_SECRET_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.PHONE_USE_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.phoneUseActionOf
 import me.rerere.rikkahub.data.model.GenerationPhase
@@ -366,7 +367,7 @@ private fun PendingToolCard(
     onApproval: (approved: Boolean) -> Unit,
     onOpenConversation: () -> Unit,
 ) {
-    val isAskUser = tool.toolName == ASK_USER_TOOL_NAME
+    val isAskUser = tool.toolName == ASK_USER_TOOL_NAME || tool.toolName == REQUEST_SECRET_TOOL_NAME
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -495,7 +496,7 @@ private fun FloatingChatUiState.statusText(): String {
     if (!generating) {
         return when {
             error != null -> error.title ?: error.error.message ?: stringResource(R.string.floating_chat_status_failed)
-            pendingTools.any { it.toolName == ASK_USER_TOOL_NAME } -> stringResource(R.string.floating_chat_status_awaiting_answer)
+            pendingTools.any { it.toolName == ASK_USER_TOOL_NAME || it.toolName == REQUEST_SECRET_TOOL_NAME } -> stringResource(R.string.floating_chat_status_awaiting_answer)
             pendingTools.isNotEmpty() -> stringResource(R.string.floating_chat_status_awaiting_approval)
             hasReply -> stringResource(R.string.floating_chat_status_done)
             else -> stringResource(R.string.floating_chat_status_idle)
