@@ -700,7 +700,7 @@ private fun ChainOfThoughtScope.RequestSecretToolStep(
                                     put(
                                         "note",
                                         JsonPrimitive(
-                                            "API key saved securely on device. It is automatically available as \$${saved.envVarName} in workspace_shell and as ${saved.placeholder} in MCP."
+                                            "API key saved securely on device. It is automatically available as \$${saved.envVarName} and ${saved.placeholder} in workspace_shell."
                                         )
                                     )
                                 }
