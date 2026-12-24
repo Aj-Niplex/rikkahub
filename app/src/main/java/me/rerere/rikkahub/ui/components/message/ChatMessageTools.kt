@@ -64,6 +64,7 @@ import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.REQUEST_SECRET_TOOL_NAME
 import me.rerere.rikkahub.data.secret.SecretVault
 import me.rerere.rikkahub.data.secret.formatSecretPlaceholder
+import me.rerere.rikkahub.data.secret.normalizeEnvVarName
 import me.rerere.rikkahub.data.secret.normalizeSecretAlias
 import org.koin.compose.koinInject
 import me.rerere.rikkahub.data.model.Assistant
@@ -586,18 +587,11 @@ private fun ChainOfThoughtScope.RequestSecretToolStep(
             arguments.jsonObject["reason"]?.jsonPrimitive?.contentOrNull
         }.getOrNull().orEmpty()
     }
-    val suggestedExpiryDays = remember(arguments) {
-        runCatching {
-            arguments.jsonObject["suggested_expiry_days"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-        }.getOrNull()?.takeIf { it > 0 }
-    }
+    val envVarName = remember(alias) { normalizeEnvVarName(alias) }
     val alreadyExists = remember(alias, isPending) { secretVault.hasSecret(alias) }
 
     var secretInput by remember(tool.toolCallId) { mutableStateOf("") }
     var showSecret by remember(tool.toolCallId) { mutableStateOf(false) }
-    var expiryDays by remember(tool.toolCallId, suggestedExpiryDays) {
-        mutableStateOf<Int?>(suggestedExpiryDays ?: 7)
-    }
     var expanded by remember { mutableStateOf(style == ChainOfThoughtStyle.CARD || isPending) }
 
     ControlledChainOfThoughtStep(
@@ -618,7 +612,7 @@ private fun ChainOfThoughtScope.RequestSecretToolStep(
         label = {
             Text(
                 text = if (alreadyExists && isPending) {
-                    "Refresh API key: $label"
+                    "Update API key: $label"
                 } else {
                     "API key vault: $label"
                 },
@@ -644,7 +638,7 @@ private fun ChainOfThoughtScope.RequestSecretToolStep(
 
                 if (isPending && onToolAnswer != null) {
                     Text(
-                        text = "Encrypted on your device only. The AI only receives $placeholder.",
+                        text = "Encrypted on your device only. The AI never sees this key—only that \$$envVarName ($placeholder) is saved.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -673,24 +667,6 @@ private fun ChainOfThoughtScope.RequestSecretToolStep(
                         textStyle = MaterialTheme.typography.bodySmall,
                     )
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        listOf(
-                            null to "No expiry",
-                            7 to "7 days",
-                            30 to "30 days",
-                            90 to "90 days",
-                        ).forEach { (days, title) ->
-                            FilterChip(
-                                selected = expiryDays == days,
-                                onClick = { expiryDays = days },
-                                label = { Text(title, style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -714,20 +690,17 @@ private fun ChainOfThoughtScope.RequestSecretToolStep(
                                     secretValue = secretInput,
                                     label = label,
                                     note = reason,
-                                    expiresInDays = expiryDays,
                                 )
                                 secretInput = ""
                                 val safePayload = buildJsonObject {
                                     put("status", JsonPrimitive("saved"))
                                     put("alias", JsonPrimitive(saved.alias))
+                                    put("envVar", JsonPrimitive("\$${saved.envVarName}"))
                                     put("placeholder", JsonPrimitive(saved.placeholder))
-                                    saved.expiresAtMillis?.let {
-                                        put("expiresAtMillis", JsonPrimitive(it))
-                                    }
                                     put(
                                         "note",
                                         JsonPrimitive(
-                                            "Secret stored securely on device. Use ${saved.placeholder} in MCP or Workspace commands."
+                                            "API key saved securely on device. It is automatically available as \$${saved.envVarName} in workspace_shell and as ${saved.placeholder} in MCP."
                                         )
                                     )
                                 }
