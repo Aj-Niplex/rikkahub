@@ -150,7 +150,7 @@ val dataSourceModule = module {
         SecretVault(context = get())
     }
 
-    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get(), secretVault = get()) }
+    single { McpManager(settingsStore = get(), appScope = get(), filesManager = get()) }
 
     single {
         MemoryConsolidator(
