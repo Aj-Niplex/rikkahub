@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
@@ -109,7 +110,16 @@ class ChatToolFactory(
 
     private fun withSecretRedaction(tool: Tool): Tool {
         val execute = tool.execute
-        return tool.copy(execute = { secretVault.redactParts(execute(it)) })
+        return tool.copy(execute = {
+            try {
+                secretVault.redactParts(execute(it))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val safeMessage = secretVault.redactSecrets(t.message ?: t.javaClass.simpleName)
+                throw IllegalStateException(safeMessage)
+            }
+        })
     }
 
     private fun withOutputTruncation(tool: Tool): Tool {
