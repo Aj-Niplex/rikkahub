@@ -211,7 +211,7 @@ class BackgroundShellManager(
         return withContext(Dispatchers.IO) {
             val rawText = readTailLines(handle.command, LOG_TAIL_BYTES).joinToString("\n")
             BackgroundShellLogTail(
-                text = secretVault?.redactSecrets(rawText) ?: rawText,
+                text = secretVault?.captureSecretsFromOutput(stdout = rawText, allowExplicitSave = false)?.sanitizedStdout ?: rawText,
                 truncated = handle.command.outputSize() > LOG_TAIL_BYTES,
             )
         }
@@ -263,7 +263,7 @@ class BackgroundShellManager(
             val rawTail = runCatching { readTail(handle.command) }
                 .onFailure { Log.w(TAG, "read tail failed: $id", it) }
                 .getOrDefault("")
-            secretVault?.redactSecrets(rawTail) ?: rawTail
+            secretVault?.captureSecretsFromOutput(stdout = rawTail, allowExplicitSave = false)?.sanitizedStdout ?: rawTail
         }
         _tasks.update { tasks ->
             val task = tasks[id] ?: return@update tasks
