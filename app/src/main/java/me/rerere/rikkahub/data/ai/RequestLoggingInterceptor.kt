@@ -15,11 +15,14 @@ class RequestLoggingInterceptor : Interceptor {
         val request = chain.request()
         val startTime = System.currentTimeMillis()
 
+        val safeUrl = redactSensitiveQueryParams(request.url)
         val requestHeaders = request.headers.toMap()
-        val requestBody = request.body?.let { body ->
-            val buffer = Buffer()
-            body.writeTo(buffer)
-            buffer.readUtf8()
+        val requestBody = request.body?.takeUnless { it.isOneShot() }?.let { body ->
+            runCatching {
+                val buffer = Buffer()
+                body.writeTo(buffer)
+                buffer.readUtf8()
+            }.getOrNull()
         }
 
         val response: Response
@@ -32,7 +35,7 @@ class RequestLoggingInterceptor : Interceptor {
             Logging.logRequest(
                 LogEntry.RequestLog(
                     tag = "HTTP",
-                    url = request.url.toString(),
+                    url = safeUrl,
                     method = request.method,
                     requestHeaders = requestHeaders,
                     requestBody = requestBody,
@@ -48,7 +51,7 @@ class RequestLoggingInterceptor : Interceptor {
         Logging.logRequest(
             LogEntry.RequestLog(
                 tag = "HTTP",
-                url = request.url.toString(),
+                url = safeUrl,
                 method = request.method,
                 requestHeaders = requestHeaders,
                 requestBody = requestBody,
@@ -72,14 +75,38 @@ class RequestLoggingInterceptor : Interceptor {
         }
     }
 
+    private fun redactSensitiveQueryParams(url: okhttp3.HttpUrl): String {
+        if (url.querySize == 0) return url.toString()
+        val builder = url.newBuilder().query(null)
+        for (i in 0 until url.querySize) {
+            val name = url.queryParameterName(i)
+            val value = url.queryParameterValue(i)
+            if (isSensitiveQueryParam(name)) {
+                builder.addQueryParameter(name, "██")
+            } else {
+                builder.addQueryParameter(name, value)
+            }
+        }
+        return builder.build().toString()
+    }
+
+    private fun isSensitiveQueryParam(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower == "key" ||
+            lower.contains("api_key") ||
+            lower.contains("apikey") ||
+            lower.contains("token") ||
+            lower.contains("secret") ||
+            lower.contains("password")
+    }
+
     private fun isSensitiveHeader(name: String): Boolean {
         val lower = name.lowercase()
-        return lower == "authorization" ||
-            lower == "proxy-authorization" ||
-            lower == "cookie" ||
-            lower == "set-cookie" ||
-            lower == "x-api-key" ||
-            lower == "api-key" ||
-            lower == "x-auth-token"
+        return lower.contains("authorization") ||
+            lower.contains("cookie") ||
+            lower.contains("api-key") ||
+            lower.contains("apikey") ||
+            lower.contains("token") ||
+            lower.contains("secret")
     }
 }
