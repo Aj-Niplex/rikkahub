@@ -254,8 +254,10 @@ private fun createShellTool(
                     "processes left running with `&` are killed when the command returns. "
             )
         }
-        append("Saved API Key Vault secrets are automatically available as environment variables (\$ALIAS) and {{secret:ALIAS}} placeholders. ")
-        append("When a command generates or refreshes a new API key or token, pass save_secret_alias (and optionally save_secret_json_key) or print a line RIKKAHUB_SECRET_SET:ALIAS=VALUE so the app auto-saves the key to the device Vault and masks only the key while still returning the rest of the command result to you. ")
+        if (secretVault != null) {
+            append("Saved API Key Vault secrets are automatically available as environment variables (\$ALIAS) and {{secret:ALIAS}} placeholders. ")
+            append("When a foreground command generates or refreshes a new API key or token, pass save_secret_alias (and optionally save_secret_json_key) or print a line RIKKAHUB_SECRET_SET:ALIAS=VALUE so the app auto-saves the key to the device Vault and masks only the key while still returning the rest of the command result to you. ")
+        }
         append("Requires Rootfs to be installed and ready.")
     },
     parameters = {
@@ -294,20 +296,22 @@ private fun createShellTool(
                         }
                     )
                 })
-                put("save_secret_alias", buildJsonObject {
-                    put("type", "string")
-                    put(
-                        "description",
-                        "Optional Vault alias (e.g. GITHUB_TOKEN). If set, the app extracts the newly generated key/token from stdout, auto-saves it to the encrypted device Vault, and masks only the secret value before returning the command result to you."
-                    )
-                })
-                put("save_secret_json_key", buildJsonObject {
-                    put("type", "string")
-                    put(
-                        "description",
-                        "Optional JSON field name or dot-path (e.g. access_token or data.api_key) to extract from JSON stdout when save_secret_alias is set."
-                    )
-                })
+                if (secretVault != null) {
+                    put("save_secret_alias", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            "Optional Vault alias (e.g. GITHUB_TOKEN). Foreground only (not supported with run_in_background=true). Extracts the newly generated key/token from stdout, auto-saves it to the encrypted device Vault, and masks only the secret value before returning the command result to you."
+                        )
+                    })
+                    put("save_secret_json_key", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            "Optional JSON field name or dot-path (e.g. access_token or data.api_key) to extract from JSON stdout when save_secret_alias is set."
+                        )
+                    })
+                }
                 if (background != null) {
                     put("run_in_background", buildJsonObject {
                         put("type", "boolean")
@@ -356,7 +360,7 @@ private fun createShellTool(
                 allowExplicitSave = result.exitCode == 0 && !result.timedOut,
             )
             val safeStdout = capture?.sanitizedStdout ?: result.stdout
-            val safeStderr = secretVault?.redactSecrets(result.stderr) ?: result.stderr
+            val safeStderr = secretVault?.scrubSecretSetLinesAndRedact(result.stderr) ?: result.stderr
             val savedAliases = capture?.savedAliases.orEmpty()
             buildJsonObject {
                 put("exitCode", result.exitCode)
@@ -408,7 +412,7 @@ private fun createShellOutputTool(background: BackgroundShell, secretVault: Secr
         listOf(
             UIMessagePart.Text(
                 result.task.toJson {
-                    put("output", secretVault?.redactSecrets(result.output) ?: result.output)
+                    put("output", secretVault?.scrubSecretSetLinesAndRedact(result.output) ?: result.output)
                     if (result.skippedBytes > 0) {
                         put("skippedBytes", result.skippedBytes)
                         put("note", "Earlier output was omitted. The full log is at ${result.task.logPath}.")
