@@ -332,6 +332,9 @@ private fun createShellTool(
         val command = secretVault?.prepareShellCommand(rawCommand) ?: rawCommand
         val cwd = layout.relativeToWorkspace(params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
+        if (runInBackground && (!saveSecretAlias.isNullOrBlank() || !saveSecretJsonKey.isNullOrBlank())) {
+            error("save_secret_alias and save_secret_json_key cannot be used with run_in_background=true. Run secret-generating commands in the foreground so the Vault can capture and scrub the key safely.")
+        }
         val output = if (runInBackground && background != null) {
             background.manager.start(
                 conversationId = background.conversationId,
