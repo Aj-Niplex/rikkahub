@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.secret.SecretVault
 import me.rerere.workspace.WorkspaceBackgroundCommand
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
@@ -109,6 +110,7 @@ data class BackgroundShellLogTail(
 class BackgroundShellManager(
     private val context: Context,
     private val workspaceRepository: WorkspaceRepository,
+    private val secretVault: SecretVault? = null,
 ) {
     private class Handle(val command: WorkspaceBackgroundCommand) {
         val exited = CompletableDeferred<Unit>()
@@ -141,6 +143,7 @@ class BackgroundShellManager(
         workspaceId: String,
         command: String,
         cwd: String,
+        displayCommand: String = command,
     ): BackgroundShellTask {
         val running = tasksOf(conversationId).count { it.status == BackgroundShellStatus.RUNNING }
         require(running < MAX_RUNNING_PER_CONVERSATION) {
@@ -152,7 +155,7 @@ class BackgroundShellManager(
             id = id,
             conversationId = conversationId,
             workspaceId = workspaceId,
-            command = command,
+            command = displayCommand,
             logPath = backgroundCommand.logPath,
             startedAt = System.currentTimeMillis(),
         )
@@ -206,8 +209,9 @@ class BackgroundShellManager(
     suspend fun readLogTail(id: String): BackgroundShellLogTail? {
         val handle = handles[id] ?: return null
         return withContext(Dispatchers.IO) {
+            val rawText = readTailLines(handle.command, LOG_TAIL_BYTES).joinToString("\n")
             BackgroundShellLogTail(
-                text = readTailLines(handle.command, LOG_TAIL_BYTES).joinToString("\n"),
+                text = secretVault?.redactSecrets(rawText) ?: rawText,
                 truncated = handle.command.outputSize() > LOG_TAIL_BYTES,
             )
         }
@@ -256,9 +260,10 @@ class BackgroundShellManager(
         val tail = if (killed) {
             ""
         } else {
-            runCatching { readTail(handle.command) }
+            val rawTail = runCatching { readTail(handle.command) }
                 .onFailure { Log.w(TAG, "read tail failed: $id", it) }
                 .getOrDefault("")
+            secretVault?.redactSecrets(rawTail) ?: rawTail
         }
         _tasks.update { tasks ->
             val task = tasks[id] ?: return@update tasks
