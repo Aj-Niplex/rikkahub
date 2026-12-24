@@ -24,17 +24,24 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Copy01
@@ -63,10 +70,16 @@ fun SettingSecretsPage() {
     val entries by secretVault.entries.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
 
-    var editingTarget by remember { mutableStateOf<SecretMetadata?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var deletingTarget by remember { mutableStateOf<SecretMetadata?>(null) }
+    var editingAlias by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var deletingAlias by rememberSaveable { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var dialogError by remember { mutableStateOf<String?>(null) }
+
+    val editingTarget = remember(editingAlias, entries) { entries.firstOrNull { it.alias == editingAlias } }
+    val deletingTarget = remember(deletingAlias, entries) { entries.firstOrNull { it.alias == deletingAlias } }
 
     Scaffold(
         topBar = {
@@ -78,7 +91,10 @@ fun SettingSecretsPage() {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
+            FloatingActionButton(onClick = {
+                dialogError = null
+                showCreateDialog = true
+            }) {
                 Icon(HugeIcons.Add01, contentDescription = "Add API key")
             }
         },
@@ -143,7 +159,10 @@ fun SettingSecretsPage() {
                     CardGroup(title = { Text("Saved keys (${entries.size})") }) {
                         entries.forEach { entry ->
                             item(
-                                onClick = { editingTarget = entry },
+                                onClick = {
+                                    dialogError = null
+                                    editingAlias = entry.alias
+                                },
                                 leadingContent = {
                                     CardGroupIcon(
                                         icon = HugeIcons.Key01,
@@ -173,14 +192,17 @@ fun SettingSecretsPage() {
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        IconButton(onClick = { editingTarget = entry }) {
+                                        IconButton(onClick = {
+                                            dialogError = null
+                                            editingAlias = entry.alias
+                                        }) {
                                             Icon(
                                                 imageVector = HugeIcons.Refresh01,
                                                 contentDescription = "Update key",
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        IconButton(onClick = { deletingTarget = entry }) {
+                                        IconButton(onClick = { deletingAlias = entry.alias }) {
                                             Icon(
                                                 imageVector = HugeIcons.Delete01,
                                                 contentDescription = "Delete key",
@@ -200,19 +222,31 @@ fun SettingSecretsPage() {
     if (showCreateDialog) {
         SecretEditorDialog(
             existing = null,
-            onDismiss = { showCreateDialog = false },
+            isSaving = isSaving,
+            errorMessage = dialogError,
+            onClearError = { dialogError = null },
+            onDismiss = { if (!isSaving) showCreateDialog = false },
             onSave = { alias, label, value ->
-                runCatching {
-                    secretVault.saveSecret(
-                        alias = alias,
-                        secretValue = value,
-                        label = label,
-                    )
-                }.onSuccess {
-                    showCreateDialog = false
-                    toaster.show("Saved ${normalizeSecretAlias(alias)} to Vault")
-                }.onFailure { err ->
-                    toaster.show("Failed to save key: ${err.message ?: "storage error"}")
+                if (isSaving) return@SecretEditorDialog
+                isSaving = true
+                dialogError = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            secretVault.saveSecret(
+                                alias = alias,
+                                secretValue = value,
+                                label = label,
+                            )
+                        }
+                    }
+                    isSaving = false
+                    result.onSuccess { saved ->
+                        showCreateDialog = false
+                        toaster.show("Saved ${saved.alias} to Vault")
+                    }.onFailure { err ->
+                        dialogError = "Failed to save key: ${err.message ?: "storage error"}"
+                    }
                 }
             },
         )
@@ -221,19 +255,31 @@ fun SettingSecretsPage() {
     editingTarget?.let { target ->
         SecretEditorDialog(
             existing = target,
-            onDismiss = { editingTarget = null },
+            isSaving = isSaving,
+            errorMessage = dialogError,
+            onClearError = { dialogError = null },
+            onDismiss = { if (!isSaving) editingAlias = null },
             onSave = { alias, label, value ->
-                runCatching {
-                    secretVault.saveSecret(
-                        alias = alias,
-                        secretValue = value,
-                        label = label,
-                    )
-                }.onSuccess {
-                    editingTarget = null
-                    toaster.show("Updated ${target.alias}")
-                }.onFailure { err ->
-                    toaster.show("Failed to update key: ${err.message ?: "storage error"}")
+                if (isSaving) return@SecretEditorDialog
+                isSaving = true
+                dialogError = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            secretVault.saveSecret(
+                                alias = alias,
+                                secretValue = value,
+                                label = label,
+                            )
+                        }
+                    }
+                    isSaving = false
+                    result.onSuccess {
+                        editingAlias = null
+                        toaster.show("Updated ${target.alias}")
+                    }.onFailure { err ->
+                        dialogError = "Failed to update key: ${err.message ?: "storage error"}"
+                    }
                 }
             },
         )
@@ -241,27 +287,36 @@ fun SettingSecretsPage() {
 
     deletingTarget?.let { target ->
         AlertDialog(
-            onDismissRequest = { deletingTarget = null },
+            onDismissRequest = { if (!isSaving) deletingAlias = null },
             title = { Text("Delete ${target.alias}?") },
             text = {
                 Text("This permanently removes the encrypted key from your device. Tools and scripts using \$${target.envVarName} or ${target.placeholder} will stop receiving it.")
             },
             confirmButton = {
-                TextButton(onClick = {
-                    runCatching {
-                        secretVault.deleteSecret(target.alias)
-                    }.onSuccess {
-                        deletingTarget = null
-                        toaster.show("Deleted ${target.alias}")
-                    }.onFailure { err ->
-                        toaster.show("Failed to delete key: ${err.message ?: "storage error"}")
-                    }
-                }) {
+                TextButton(
+                    enabled = !isSaving,
+                    onClick = {
+                        if (isSaving) return@TextButton
+                        isSaving = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { secretVault.deleteSecret(target.alias) }
+                            }
+                            isSaving = false
+                            result.onSuccess {
+                                deletingAlias = null
+                                toaster.show("Deleted ${target.alias}")
+                            }.onFailure { err ->
+                                toaster.show("Failed to delete key: ${err.message ?: "storage error"}")
+                            }
+                        }
+                    },
+                ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingTarget = null }) {
+                TextButton(enabled = !isSaving, onClick = { deletingAlias = null }) {
                     Text("Cancel")
                 }
             },
@@ -272,16 +327,20 @@ fun SettingSecretsPage() {
 @Composable
 private fun SecretEditorDialog(
     existing: SecretMetadata?,
+    isSaving: Boolean,
+    errorMessage: String?,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (alias: String, label: String, value: String) -> Unit,
 ) {
-    var alias by remember(existing) { mutableStateOf(existing?.alias ?: "") }
-    var label by remember(existing) { mutableStateOf(existing?.label ?: "") }
-    var secretValue by remember(existing) { mutableStateOf("") }
+    var alias by rememberSaveable(existing?.alias) { mutableStateOf(existing?.alias ?: "") }
+    var label by rememberSaveable(existing?.alias) { mutableStateOf(existing?.label ?: "") }
+    var secretValue by remember(existing?.alias) { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
 
-    val preview = remember(alias) {
-        if (alias.isBlank()) "" else "\$${normalizeEnvVarName(alias)} · {{secret:${normalizeSecretAlias(alias)}}}"
+    val aliasValid = existing != null || alias.any { it.isLetterOrDigit() }
+    val preview = remember(alias, aliasValid) {
+        if (alias.isBlank() || !aliasValid) "" else "\$${normalizeEnvVarName(alias)} · {{secret:${normalizeSecretAlias(alias)}}}"
     }
 
     AlertDialog(
@@ -293,19 +352,29 @@ private fun SecretEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = alias,
-                    onValueChange = { if (existing == null) alias = it },
-                    enabled = existing == null,
+                    onValueChange = {
+                        if (existing == null) {
+                            alias = it
+                            onClearError()
+                        }
+                    },
+                    enabled = existing == null && !isSaving,
+                    isError = alias.isNotBlank() && !aliasValid,
                     label = { Text("Key name (alias)") },
                     placeholder = { Text("e.g. GITHUB_TOKEN") },
-                    supportingText = if (preview.isNotEmpty()) {
-                        {
-                            Text(
-                                text = preview,
-                                fontFamily = FontFamily.Monospace,
-                            )
+                    supportingText = when {
+                        alias.isNotBlank() && !aliasValid -> {
+                            { Text("Must contain at least one letter or digit") }
                         }
-                    } else {
-                        null
+                        preview.isNotEmpty() -> {
+                            {
+                                Text(
+                                    text = preview,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                        else -> null
                     },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -313,7 +382,11 @@ private fun SecretEditorDialog(
 
                 OutlinedTextField(
                     value = label,
-                    onValueChange = { label = it },
+                    onValueChange = {
+                        label = it
+                        onClearError()
+                    },
+                    enabled = !isSaving,
                     label = { Text("Display label (optional)") },
                     placeholder = { Text("e.g. GitHub Personal Token") },
                     singleLine = true,
@@ -322,10 +395,18 @@ private fun SecretEditorDialog(
 
                 OutlinedTextField(
                     value = secretValue,
-                    onValueChange = { secretValue = it },
+                    onValueChange = {
+                        secretValue = it
+                        onClearError()
+                    },
+                    enabled = !isSaving,
                     label = { Text(if (existing == null) "API key value" else "New API key value") },
                     placeholder = { Text("Paste key here") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     visualTransformation = if (showSecret) {
                         VisualTransformation.None
                     } else {
@@ -342,11 +423,19 @@ private fun SecretEditorDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                errorMessage?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = alias.isNotBlank() && secretValue.isNotBlank(),
+                enabled = !isSaving && aliasValid && alias.isNotBlank() && secretValue.isNotBlank(),
                 onClick = {
                     onSave(alias, label, secretValue)
                 },
@@ -355,7 +444,7 @@ private fun SecretEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(enabled = !isSaving, onClick = onDismiss) {
                 Text("Cancel")
             }
         },
