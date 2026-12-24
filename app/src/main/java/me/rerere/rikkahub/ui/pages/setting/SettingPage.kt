@@ -57,6 +57,7 @@ import me.rerere.hugeicons.stroke.GlobalSearch
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.ImageUpload
 import me.rerere.hugeicons.stroke.InLove
+import me.rerere.hugeicons.stroke.Key01
 import me.rerere.hugeicons.stroke.LookTop
 import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.hugeicons.stroke.Megaphone01
@@ -273,6 +274,12 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         leadingContent = { CardGroupIcon(HugeIcons.McpServer, containerColor = containerColor, contentColor = contentColor) },
                         supportingContent = { Text(stringResource(R.string.setting_page_mcp_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_mcp)) },
+                    )
+                    item(
+                        onClick = { navController.navigate(Screen.SettingSecrets) },
+                        leadingContent = { CardGroupIcon(HugeIcons.Key01, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text("Store and refresh API keys securely without sharing them with AI") },
+                        headlineContent = { Text("API Key Vault") },
                     )
                     item(
                         onClick = { navController.navigate(Screen.SettingWeb) },
