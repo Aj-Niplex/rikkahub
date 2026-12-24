@@ -107,7 +107,7 @@ fun SettingSecretsPage() {
                         )
                         Text(
                             text = "Keys are encrypted with Android Keystore and never shared with AI models or cloud backups. " +
-                                "Terminal commands automatically receive saved keys as environment variables (\$ALIAS), MCP headers/tools accept {{secret:ALIAS}}, and newly generated keys can be saved straight to the Vault without ever being shown to the AI.",
+                                "Terminal commands automatically receive saved keys as environment variables (\$ALIAS) and {{secret:ALIAS}} placeholders, and newly generated keys can be saved straight to the Vault without ever being shown to the AI.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                         )
