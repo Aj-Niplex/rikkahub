@@ -5,6 +5,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.secret.SecretVault
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
@@ -17,6 +18,7 @@ class LocalTools(
     private val settingsStore: SettingsStore,
     private val phoneUseManager: PhoneUseManager,
     private val filesManager: FilesManager,
+    private val secretVault: SecretVault,
 ) {
     val javascriptTool by lazy { buildJavascriptTool() }
 
@@ -27,6 +29,10 @@ class LocalTools(
     val ttsTool by lazy { buildTextToSpeechTool(eventBus, ttsManager, settingsStore) }
 
     val askUserTool by lazy { buildAskUserTool() }
+
+    val requestSecretTool by lazy { buildRequestSecretTool() }
+
+    val listSecretsTool by lazy { buildListSecretsTool(secretVault) }
 
     val screenTimeTool by lazy { buildScreenTimeTool(context, eventBus) }
 
@@ -82,6 +88,10 @@ class LocalTools(
         // 不支持的渠道和系统版本上，之前在别处开过（比如导入的备份）也不提供
         if (options.contains(LocalToolOption.PhoneUse) && PhoneUseManager.isSupported) {
             tools.add(phoneUseTool)
+        }
+        if (options.contains(LocalToolOption.SecretVault)) {
+            tools.add(requestSecretTool)
+            tools.add(listSecretsTool)
         }
         return tools
     }
