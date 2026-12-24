@@ -13,6 +13,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.secret.SecretVault
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.utils.generateUnifiedDiff
@@ -46,6 +47,7 @@ suspend fun createWorkspaceTools(
     cwd: String? = null,
     conversationId: Uuid? = null,
     backgroundShellManager: BackgroundShellManager? = null,
+    secretVault: SecretVault? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val layout = workspaceRepository.layout(workspaceId) ?: return emptyList()
@@ -65,9 +67,9 @@ suspend fun createWorkspaceTools(
             add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
             add(createEditFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
         }
-        add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, shellCwd, background))
+        add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, shellCwd, background, secretVault))
         if (background != null) {
-            add(createShellOutputTool(background))
+            add(createShellOutputTool(background, secretVault))
             add(createShellKillTool(background))
         }
     }
@@ -233,6 +235,7 @@ private fun createShellTool(
     workspaceRepository: WorkspaceRepository,
     defaultCwd: String? = null,
     background: BackgroundShell? = null,
+    secretVault: SecretVault? = null,
 ) = Tool(
     name = "workspace_shell",
     description = buildString {
@@ -305,7 +308,8 @@ private fun createShellTool(
     needsApproval = { needsApproval("workspace_shell") },
     execute = {
         val params = it.jsonObject
-        val command = params.string("command") ?: error("command is required")
+        val rawCommand = params.string("command") ?: error("command is required")
+        val command = secretVault?.resolvePlaceholders(rawCommand) ?: rawCommand
         val cwd = layout.relativeToWorkspace(params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
         val output = if (runInBackground && background != null) {
@@ -316,10 +320,12 @@ private fun createShellTool(
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
             val result = workspaceRepository.executeCommand(workspaceId, command, cwd, timeoutMillis)
+            val safeStdout = secretVault?.redactSecrets(result.stdout) ?: result.stdout
+            val safeStderr = secretVault?.redactSecrets(result.stderr) ?: result.stderr
             buildJsonObject {
                 put("exitCode", result.exitCode)
-                put("stdout", result.stdout)
-                put("stderr", result.stderr)
+                put("stdout", safeStdout)
+                put("stderr", safeStderr)
                 put("timedOut", result.timedOut)
                 if (result.truncated) put("truncated", true)
             }
@@ -328,7 +334,7 @@ private fun createShellTool(
     },
 )
 
-private fun createShellOutputTool(background: BackgroundShell) = Tool(
+private fun createShellOutputTool(background: BackgroundShell, secretVault: SecretVault? = null) = Tool(
     name = "workspace_shell_output",
     description = """
         Read the output of a background command started by workspace_shell with run_in_background.
@@ -363,7 +369,7 @@ private fun createShellOutputTool(background: BackgroundShell) = Tool(
         listOf(
             UIMessagePart.Text(
                 result.task.toJson {
-                    put("output", result.output)
+                    put("output", secretVault?.redactSecrets(result.output) ?: result.output)
                     if (result.skippedBytes > 0) {
                         put("skippedBytes", result.skippedBytes)
                         put("note", "Earlier output was omitted. The full log is at ${result.task.logPath}.")
