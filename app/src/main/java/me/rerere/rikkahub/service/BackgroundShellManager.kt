@@ -211,7 +211,7 @@ class BackgroundShellManager(
         return withContext(Dispatchers.IO) {
             val rawText = readTailLines(handle.command, LOG_TAIL_BYTES).joinToString("\n")
             BackgroundShellLogTail(
-                text = secretVault?.captureSecretsFromOutput(stdout = rawText, allowExplicitSave = false)?.sanitizedStdout ?: rawText,
+                text = secretVault?.scrubSecretSetLinesAndRedact(rawText) ?: rawText,
                 truncated = handle.command.outputSize() > LOG_TAIL_BYTES,
             )
         }
@@ -260,10 +260,11 @@ class BackgroundShellManager(
         val tail = if (killed) {
             ""
         } else {
-            val rawTail = runCatching { readTail(handle.command) }
-                .onFailure { Log.w(TAG, "read tail failed: $id", it) }
+            runCatching {
+                val rawTail = readTail(handle.command)
+                secretVault?.scrubSecretSetLinesAndRedact(rawTail) ?: rawTail
+            }.onFailure { Log.w(TAG, "read/redact tail failed: $id", it) }
                 .getOrDefault("")
-            secretVault?.captureSecretsFromOutput(stdout = rawTail, allowExplicitSave = false)?.sanitizedStdout ?: rawTail
         }
         _tasks.update { tasks ->
             val task = tasks[id] ?: return@update tasks
@@ -277,9 +278,9 @@ class BackgroundShellManager(
         // 要在标记结束之前发出: 读取输出看到结束后会撤回通知, 撤回必须排在发出之后
         val notice = _tasks.value[id]?.let { task ->
             when {
-                stoppedByUser -> buildStoppedNotice(context, task)
+                stoppedByUser -> buildStoppedNotice(context, task, secretVault)
                 killed -> null
-                else -> buildNotice(context, task, tail)
+                else -> buildNotice(context, task, tail, secretVault)
             }?.let { BackgroundShellNoticeEvent.Posted(task.conversationId, noticeKey(id), it) }
         }
         notice?.let(_noticeEvents::tryEmit)
@@ -293,8 +294,24 @@ class BackgroundShellManager(
         val offset = handle.readOffset.takeIf { it <= size } ?: 0L
         val skipped = (size - offset - MAX_OUTPUT_BYTES).coerceAtLeast(0)
         val bytes = handle.command.readOutput(offset + skipped, (size - offset - skipped).toInt())
-        // 运行中的命令可能刚写了半个字符, 留到下次读取; 已结束的不会再有后续字节
-        val length = if (finished) bytes.size else bytes.completeUtf8Length()
+        // 运行中的命令可能刚写了半个字符或半行密钥标记, 留到下次读取; 已结束的不会再有后续字节
+        val utf8Len = if (finished) bytes.size else bytes.completeUtf8Length()
+        val length = if (!finished && secretVault != null) {
+            var lastNl = -1
+            for (i in utf8Len - 1 downTo 0) {
+                if (bytes[i] == '\n'.code.toByte()) {
+                    lastNl = i
+                    break
+                }
+            }
+            when {
+                lastNl >= 0 -> lastNl + 1
+                bytes.size < MAX_OUTPUT_BYTES -> 0
+                else -> utf8Len
+            }
+        } else {
+            utf8Len
+        }
         handle.readOffset = offset + skipped + length
         return bytes.decodeToString(0, length) to skipped
     }
@@ -342,8 +359,12 @@ private fun BackgroundShellTask.commandPreview(): String = command.replace("\n",
 
 private fun BackgroundShellTask.durationSeconds(): Long = ((endedAt ?: startedAt) - startedAt) / 1000
 
-private fun buildStoppedNotice(context: Context, task: BackgroundShellTask): UIMessagePart.Notice {
-    val command = task.commandPreview()
+private fun buildStoppedNotice(
+    context: Context,
+    task: BackgroundShellTask,
+    secretVault: SecretVault?,
+): UIMessagePart.Notice {
+    val command = secretVault?.redactSecrets(task.commandPreview()) ?: task.commandPreview()
     val text = buildString {
         appendLine("<background_shell_notice>")
         appendLine(
@@ -358,8 +379,13 @@ private fun buildStoppedNotice(context: Context, task: BackgroundShellTask): UIM
     )
 }
 
-private fun buildNotice(context: Context, task: BackgroundShellTask, tail: String): UIMessagePart.Notice {
-    val command = task.commandPreview()
+private fun buildNotice(
+    context: Context,
+    task: BackgroundShellTask,
+    tail: String,
+    secretVault: SecretVault?,
+): UIMessagePart.Notice {
+    val command = secretVault?.redactSecrets(task.commandPreview()) ?: task.commandPreview()
     val seconds = task.durationSeconds()
     val text = buildString {
         appendLine("<background_shell_notice>")
