@@ -125,6 +125,7 @@ val appModule = module {
         BackgroundShellManager(
             context = get(),
             workspaceRepository = get(),
+            secretVault = get(),
         )
     }
 
